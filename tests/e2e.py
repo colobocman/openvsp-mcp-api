@@ -13,6 +13,7 @@ Exits non-zero on the first failure. Takes about a minute; VSPAERO dominates.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -33,6 +34,8 @@ class Client:
             text=True,
             bufsize=1,
             cwd=cwd,
+            # Test the interpreter running this file, whatever .openvsp-python says.
+            env={**os.environ, "OPENVSP_PYTHON": sys.executable},
         )
         self._id = 0
         self.call(
