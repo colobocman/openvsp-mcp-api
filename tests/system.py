@@ -15,6 +15,7 @@ Exits non-zero if any check fails. Takes a few minutes.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -24,6 +25,37 @@ from pathlib import Path
 
 SERVER = str(Path(__file__).resolve().parent.parent / "vsp_mcp.py")
 PY = sys.executable
+# Test the interpreter running this file, whatever .openvsp-python says.
+ENV = {**os.environ, "OPENVSP_PYTHON": PY}
+
+# Numbers for the default WING and FUSELAGE, pinned per OpenVSP version. They legitimately
+# differ between versions; README.md explains each difference. An unlisted
+# version fails: explain its numbers first, then add them.
+CONTROL_TOL = 5e-6
+CONTROL = {
+    "OpenVSP 3.51.2": {
+        "analyses": 21,
+        "Total_Mass": 8.497402,
+        "Total_Wet_Area": 91.681623,
+        "Total_Wet_Vol": 8.497483,
+        "CLtot": [0.0, 0.159030, 0.317737, 0.475811],
+        "CDi": [0.0, 0.001077, 0.004300, 0.009653],
+        "CDo": [0.005146, 0.005303, 0.005775, 0.006554],
+        "Fuselage wet area": 230.537230,
+        "Fuselage wet volume": 143.981215,
+    },
+    "OpenVSP 3.57.1": {
+        "analyses": 22,
+        "Total_Mass": 8.497457,
+        "Total_Wet_Area": 91.681623,
+        "Total_Wet_Vol": 8.497483,
+        "CLtot": [0.0, 0.158866, 0.317411, 0.475322],
+        "CDi": [0.0, 0.001077, 0.004300, 0.009653],
+        "CDo": [0.009828, 0.009983, 0.010445, 0.011210],
+        "Fuselage wet area": 230.992515,
+        "Fuselage wet volume": 144.421254,
+    },
+}
 
 PASS, FAIL, NOTE = [], [], []
 
@@ -39,6 +71,17 @@ def note(label, detail=""):
     print(f"  note  {label}{'   ' + detail if detail else ''}")
 
 
+def ok_control(control, key, got):
+    want = control.get(key)
+    pairs = list(zip(got, want)) if isinstance(want, list) else [(got, want)]
+    same = want is not None and (not isinstance(want, list) or len(got) == len(want))
+    ok(
+        f"control number {key}",
+        same and all(abs(g - w) <= CONTROL_TOL for g, w in pairs),
+        f"got {got}, pinned {want}",
+    )
+
+
 class Client:
     def __init__(self, cwd, capture_stderr=False):
         self.proc = subprocess.Popen(
@@ -49,6 +92,7 @@ class Client:
             text=True,
             bufsize=1,
             cwd=cwd,
+            env=ENV,
         )
         self._id = 0
         self._lock = threading.Lock()
@@ -195,6 +239,7 @@ def http_check(port: int = 8813) -> None:
         [PY, SERVER, "--transport", "streamable-http", "--port", str(port)],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        env=ENV,
     )
     try:
         for _ in range(40):
@@ -257,6 +302,9 @@ def main():
         f"{len(schemas)}/{len(tools)}, open: {sorted({t['name'] for t in tools} - set(schemas))}",
     )
     covered = set()
+    version = c.tool("vsp_info")["version"]
+    control = CONTROL.get(version, {})
+    ok("control numbers known for this version", bool(control), version)
 
     print("\n[2] all 15 geometry types")
     c.tool("vsp_new_model")
@@ -363,7 +411,8 @@ def main():
     print("\n[5] analyses")
     names = c.tool("vsp_list_analyses")
     covered.add("vsp_list_analyses")
-    ok("21 analyses registered", len(names) == 21, str(len(names)))
+    wanted = control.get("analyses")
+    ok(f"{wanted} analyses registered", len(names) == wanted, str(len(names)))
     undesc, noinput = [], []
     for n in names:
         try:
@@ -437,6 +486,10 @@ def main():
         f"m={mp['Total_Mass']:.3f} A={cg['Total_Wet_Area']:.3f}",
     )
 
+    ok_control(control, "Total_Mass", mp["Total_Mass"])
+    ok_control(control, "Total_Wet_Area", cg["Total_Wet_Area"])
+    ok_control(control, "Total_Wet_Vol", cg["Total_Wet_Vol"])
+
     print("\n[7] robustness — bad input must error, not corrupt state")
     bad = [
         ("unknown geom type", "vsp_add_geom", {"geom_type": "NOT_A_TYPE"}),
@@ -494,6 +547,8 @@ def main():
         str([round(x, 4) for x in pol["CLtot"]]),
     )
     ok("drag positive", all(d > 0 for d in pol["CDtot"]), str([round(x, 5) for x in pol["CDtot"]]))
+    for key in ("CLtot", "CDi", "CDo"):
+        ok_control(control, key, pol[key])
     # every stdout line the server ever wrote must be valid JSON-RPC
     bad_lines = [l for l in c.raw_lines if not l.strip().startswith("{")]
     ok(
@@ -501,6 +556,12 @@ def main():
         not bad_lines,
         f"{len(c.raw_lines)} frames read",
     )
+
+    c.tool("vsp_new_model")
+    c.tool("vsp_add_geom", {"geom_type": "FUSELAGE", "name": "F"})
+    fuse = c.tool("vsp_comp_geom")["results"]
+    ok_control(control, "Fuselage wet area", fuse["Total_Wet_Area"])
+    ok_control(control, "Fuselage wet volume", fuse["Total_Wet_Vol"])
 
     print("\n[10] tool coverage")
     advertised = {t["name"] for t in tools}

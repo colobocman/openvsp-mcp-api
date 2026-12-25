@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """OpenVSP MCP server.
 
-Exposes the official OpenVSP Python API (module ``openvsp``, v3.51.2) over the
+Exposes the official OpenVSP Python API (module ``openvsp``, 3.51.2 or 3.57.1) over the
 Model Context Protocol on stdio.
 
 The server holds one long-lived OpenVSP model in memory, so tool calls compose:
@@ -16,9 +16,39 @@ import contextlib
 import io
 import json
 import os
+import sys
 import threading
+from pathlib import Path
 from typing import Any, TypedDict
 from xml.etree import ElementTree
+
+
+def _use_configured_python() -> None:
+    """Re-run under the interpreter that holds the wanted OpenVSP version.
+
+    Each OpenVSP version lives in its own virtualenv, so choosing a version
+    means choosing an interpreter: ``OPENVSP_PYTHON``, else the path in
+    ``.openvsp-python`` next to this file, else the one already running.
+    """
+    wanted = os.environ.get("OPENVSP_PYTHON", "").strip()
+    pointer = Path(__file__).resolve().parent / ".openvsp-python"
+    if not wanted and pointer.is_file():
+        wanted = pointer.read_text(encoding="utf-8").strip()
+    if not wanted:
+        return
+    wanted = os.path.abspath(os.path.expanduser(wanted))
+    # Virtualenv interpreters are symlinks to one binary: compare unresolved.
+    if wanted in (os.path.abspath(sys.executable), os.environ.get("_OPENVSP_MCP_REEXEC")):
+        return
+    if not os.access(wanted, os.X_OK):
+        # Falling back would silently compute with another OpenVSP version.
+        raise SystemExit(f"openvsp-mcp: configured interpreter not found: {wanted}")
+    os.environ["_OPENVSP_MCP_REEXEC"] = wanted
+    os.execv(wanted, [wanted, os.path.abspath(__file__), *sys.argv[1:]])
+
+
+if __name__ == "__main__":
+    _use_configured_python()
 
 import openvsp as vsp
 from mcp.server.mcpserver import MCPServer
